@@ -40,6 +40,8 @@ export interface X402PaymentHandlerOptions {
     | 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
   /** Solana wallet adapter (required if network=solana). */
   solanaWallet?: SolanaWalletAdapter;
+  /** Trusted recipient for this network. On Solana supply the owner PDA, not its ATA. */
+  expectedPayTo?: string;
   /** Optional Solana RPC used only to fetch a recent blockhash. */
   solanaRpcUrl?: string;
   /** EVM EIP-1193 provider (required if network is EVM). */
@@ -119,13 +121,32 @@ export function createX402PaymentHandler(
     throw new Error('evmProvider and evmAddress are required for EVM networks');
   }
 
+  const { expectedPayTo } = options;
+  if (expectedPayTo !== undefined) {
+    const pattern = isEvm ? /^0x[0-9a-fA-F]{40}$/ : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+    if (typeof expectedPayTo !== 'string' || !pattern.test(expectedPayTo)
+        || expectedPayTo === '0x' + '0'.repeat(40) || expectedPayTo === '1'.repeat(32)) {
+      throw new Error('Invalid expected x402 receiver');
+    }
+  }
+
   return async function x402PaymentHandler(ctx: SdkPaymentHandlerContext) {
-    const requirement = selectRequirement(ctx.accepts, canonicalNetwork, preferScheme);
+    let requirement = selectRequirement(ctx.accepts, canonicalNetwork, preferScheme);
     if (!requirement) {
       const available = ctx.accepts.map((a) => a.network).join(', ') || '<none>';
       throw new Error(
         `X402: no payment requirement for network "${canonicalNetwork}". Available: ${available}`
       );
+    }
+
+    if (expectedPayTo !== undefined) {
+      const to = requirement.payTo;
+      if (typeof to !== 'string' || (isEvm
+        ? to.toLowerCase() !== expectedPayTo.toLowerCase()
+        : to !== expectedPayTo)) {
+        throw new Error('Unexpected x402 payment recipient');
+      }
+      requirement = { ...requirement, payTo: expectedPayTo };
     }
 
     let envelope: X402PaymentEnvelope;
