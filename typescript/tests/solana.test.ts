@@ -101,3 +101,44 @@ describe('Solana exact payment', () => {
     expect(signTransaction).not.toHaveBeenCalled();
   });
 });
+describe('program-owned receiver', () => {
+  it('derives the USDC ATA from a fixed vault PDA and preserves payer signing', async () => {
+    const payer = Keypair.generate();
+    const req = requirement();
+    const [owner] = PublicKey.findProgramAddressSync(
+      [Buffer.from('x402-vault-v1')], new PublicKey(new Uint8Array(32).fill(9))
+    );
+    req.payTo = owner.toBase58();
+    expect(PublicKey.isOnCurve(owner.toBytes())).toBe(false);
+    const [ata] = PublicKey.findProgramAddressSync([
+      owner.toBuffer(),
+      new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA').toBuffer(),
+      new PublicKey(req.asset).toBuffer()
+    ], new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'));
+    const result = await buildSolanaPayment(req, {
+      publicKey: payer.publicKey,
+      async signTransaction(v) {
+        (v as VersionedTransaction).sign([payer]);
+        return v;
+      },
+    }, '11111111111111111111111111111111');
+    const { transaction } = result.payload as { transaction: string };
+    const tx = VersionedTransaction.deserialize(Buffer.from(transaction, 'base64'));
+    expect(tx.message.staticAccountKeys[tx.message.compiledInstructions[2].accountKeyIndexes[2]].equals(ata)).toBe(true);
+  });
+
+  it('rejects a changed receiver before contacting the signer', async () => {
+    const { createX402PaymentHandler } = await import('../src/sdkAdapter.js');
+    const request = vi.fn();
+    for (const scheme of ['exact','upto'] as const) {
+      const handler = createX402PaymentHandler({
+        network:'base', evmProvider:{request}, evmAddress:'0x'+'a'.repeat(40),
+        expectedPayTo: '0x'+'b'.repeat(40),
+      });
+      await expect(handler({url:'https://test.invalid',method:'POST',accepts:[
+        {...requirement(),scheme,network:'eip155:8453',payTo:'0x'+'c'.repeat(40)}
+      ]})).rejects.toThrow(/Unexpected x402/);
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+});

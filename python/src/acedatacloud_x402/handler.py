@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -58,6 +59,7 @@ def create_x402_payment_handler(
     solana_signer: SolanaKeypairSigner | None = None,
     rpc_url: str | None = None,
     prefer_scheme: str | None = None,
+    expected_pay_to: str | None = None,
 ) -> Callable[[dict[str, Any]], PaymentHandlerResult]:
     """Build a ``payment_handler`` function the SDK can invoke on 402.
 
@@ -67,6 +69,8 @@ def create_x402_payment_handler(
         evm_signer: Required for EVM networks.
         solana_signer: Required for ``solana``.
         rpc_url: Optional Solana RPC override.
+        expected_pay_to: Independently verified receiver address for this network.
+            For Solana use the vault owner PDA, not the token account.
         prefer_scheme: When the server offers multiple schemes for the chosen
             network, prefer this one (e.g. ``"upto"`` for chat APIs with
             metered billing, ``"exact"`` for fixed-price endpoints). Falls
@@ -87,6 +91,14 @@ def create_x402_payment_handler(
     if is_evm and evm_signer is None:
         raise ValueError(f'evm_signer is required when network="{network}"')
 
+    if expected_pay_to is not None:
+        pattern = r"0x[0-9a-fA-F]{40}" if is_evm else r"[1-9A-HJ-NP-Za-km-z]{32,44}"
+        if not re.fullmatch(pattern, expected_pay_to) or expected_pay_to in {
+            "0x" + "0" * 40,
+            "1" * 32,
+        }:
+            raise ValueError("Invalid expected x402 receiver")
+
     def handler(ctx: dict[str, Any]) -> PaymentHandlerResult:
         accepts: Sequence[PaymentRequirement] = ctx.get("accepts") or []
         requirement = _select_requirement(accepts, canonical_network, prefer_scheme=prefer_scheme)
@@ -96,6 +108,14 @@ def create_x402_payment_handler(
                 f'X402: no payment requirement for network "{canonical_network}". '
                 f"Available: {available}"
             )
+
+        if expected_pay_to is not None:
+            pay_to = requirement.get("payTo")
+            if not isinstance(pay_to, str) or (
+                pay_to.lower() != expected_pay_to.lower() if is_evm else pay_to != expected_pay_to
+            ):
+                raise ValueError("Unexpected x402 payment recipient")
+            requirement = {**requirement, "payTo": expected_pay_to}
 
         if is_solana:
             assert solana_signer is not None  # guarded above

@@ -241,3 +241,14 @@ availability is determined by the server's live `accepts`, not the SDK list.
 The signer derives the EIP-712 chain ID from CAIP-2 if `extra.chainId` is absent
 and rejects a conflicting chain ID. A signature for one chain is invalid on
 another. Use an EIP-1193 wallet with support for the selected chain.
+
+### Pin the payment recipient
+
+Payment handlers accept an optional `expectedPayTo` in TypeScript or
+`expected_pay_to` in Python. Obtain this address from independently verified
+configuration, never from the same payment challenge. Use the Base vault
+contract or the Solana vault owner PDA. The Solana destination USDC token
+account must already exist. A mismatch fails before signing, including for
+Permit2 payments. Existing integrations without a pin retain their behavior.
+This option checks the recipient only. Independently enforce price, asset
+and endpoint policy when integrating an untrusted service.
